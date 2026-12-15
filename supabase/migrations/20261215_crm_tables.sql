@@ -34,3 +34,7 @@ drop policy if exists crm_sources_admin on public.crm_capture_sources;
 create policy crm_sources_admin on public.crm_capture_sources for all to authenticated using (public.is_crm_admin()) with check (public.is_crm_admin());
 drop policy if exists crm_stages_admin on public.crm_pipeline_stages;
 create policy crm_stages_admin on public.crm_pipeline_stages for all to authenticated using (public.is_crm_admin()) with check (public.is_crm_admin());
+
+-- Varios contactos por empresa y canal de contenido
+alter table public.crm_leads add column if not exists contacts jsonb not null default '[]'::jsonb;
+insert into public.crm_capture_sources (id, label) values ('src_7','Contenido LinkedIn') on conflict (id) do nothing;
