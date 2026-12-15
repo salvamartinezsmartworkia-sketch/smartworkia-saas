@@ -26,7 +26,9 @@ const INITIAL_CAPTURE_SOURCES = [
   { id: 'src_1', label: 'Inbound Web' },
   { id: 'src_2', label: 'Prospección LinkedIn' },
   { id: 'src_3', label: 'Referencia' },
-  { id: 'src_4', label: 'Webinar / Evento' }
+  { id: 'src_4', label: 'Webinar / Evento' },
+  { id: 'src_5', label: 'Oferta de empleo' },
+  { id: 'src_6', label: 'Formación / Partner' }
 ];
 
 const INITIAL_PIPELINE_STAGES = [
@@ -215,6 +217,113 @@ const createEmptyLead = (captureSources, pipelineStages) => {
   };
 };
 
+// --- MAPEO BASE DE DATOS (snake_case) <-> PANTALLA (camelCase) ---
+const parseHistory = (value) => {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string") {
+    try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
+  }
+  return [];
+};
+
+const fromDbLead = (row) => ({
+  id: row.id,
+  name: row.name || '',
+  company: row.company || '',
+  email: row.email || '',
+  phone: row.phone || '',
+  captureSource: row.capture_source || '',
+  campaign: row.campaign || '',
+  utmSource: row.utm_source || '',
+  utmMedium: row.utm_medium || '',
+  utmCampaign: row.utm_campaign || '',
+  entryLevel: row.entry_level || 'Starter',
+  recommendedLevel: row.recommended_level || 'Pendiente',
+  status: row.status || 'Nuevo Lead',
+  callStatus: row.call_status || 'No agendada',
+  owner: row.owner || 'Yo',
+  value: Number(row.value) || 0,
+  probability: Number(row.probability) || 0,
+  lostReason: row.lost_reason || '',
+  recycleDate: row.recycle_date || '',
+  recycleNotes: row.recycle_notes || '',
+  painPoint: row.pain_point || '',
+  businessImpact: row.business_impact || '',
+  attemptedSolutions: row.attempted_solutions || '',
+  urgency: row.urgency || 'Media',
+  fit: row.fit || 'Pendiente',
+  nextAction: row.next_action || '',
+  nextActionType: row.next_action_type || '',
+  nextActionDate: row.next_action_date || '',
+  nextActionPriority: row.next_action_priority || 'Normal',
+  links: {
+    website: row.website || '',
+    linkedin: row.linkedin || '',
+    proposal: row.proposal || '',
+  },
+  notes: row.notes || '',
+  createdAt: row.created_at || new Date().toISOString(),
+  lastContactDate: row.last_contact_date || row.created_at || '',
+  stageEnteredAt: row.stage_entered_at || row.created_at || '',
+  history: parseHistory(row.history),
+});
+
+const toDbLead = (lead) => ({
+  id: lead.id,
+  name: lead.name,
+  company: lead.company,
+  email: lead.email,
+  phone: lead.phone,
+  capture_source: lead.captureSource,
+  campaign: lead.campaign,
+  utm_source: lead.utmSource,
+  utm_medium: lead.utmMedium,
+  utm_campaign: lead.utmCampaign,
+  entry_level: lead.entryLevel,
+  recommended_level: lead.recommendedLevel,
+  status: lead.status,
+  call_status: lead.callStatus,
+  owner: lead.owner,
+  value: Number(lead.value || 0),
+  probability: Number(lead.probability || 0),
+  lost_reason: lead.lostReason,
+  recycle_date: lead.recycleDate || null,
+  recycle_notes: lead.recycleNotes,
+  pain_point: lead.painPoint,
+  business_impact: lead.businessImpact,
+  attempted_solutions: lead.attemptedSolutions,
+  urgency: lead.urgency,
+  fit: lead.fit,
+  next_action: lead.nextAction,
+  next_action_type: lead.nextActionType,
+  next_action_date: lead.nextActionDate || null,
+  next_action_priority: lead.nextActionPriority,
+  website: lead.links?.website || "",
+  linkedin: lead.links?.linkedin || "",
+  proposal: lead.links?.proposal || "",
+  notes: lead.notes,
+  history: lead.history || [],
+  created_at: lead.createdAt || new Date().toISOString(),
+  last_contact_date: lead.lastContactDate || new Date().toISOString(),
+  stage_entered_at: lead.stageEnteredAt || new Date().toISOString(),
+});
+
+// Guarda un lead en Supabase. Si la columna "history" aún no existe,
+// reintenta sin ella para no bloquear el guardado del resto de datos.
+const persistLead = async (lead, isNew) => {
+  const row = toDbLead(lead);
+  const run = (payload) => (isNew
+    ? supabase.from("crm_leads").insert([payload])
+    : supabase.from("crm_leads").update(payload).eq("id", lead.id));
+  let { error } = await run(row);
+  if (error && /history/i.test(error.message || "")) {
+    console.warn("La columna 'history' no existe en crm_leads; guardando sin historial. Ejecuta la migración de supabase/migrations.");
+    const { history, ...withoutHistory } = row;
+    ({ error } = await run(withoutHistory));
+  }
+  return error;
+};
+
 // --- COMPONENTES AUXILIARES ---
 const Badge = ({ children, colorClass, icon: Icon }) => (
   <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold tracking-wide uppercase border ${colorClass}`}>
@@ -288,17 +397,7 @@ useEffect(() => {
     }
 
     if (!leadsError && leadsData) {
-      const formattedLeads = leadsData.map((lead) => ({
-        ...lead,
-        links: {
-          website: lead.website || "",
-          linkedin: lead.linkedin || "",
-          proposal: lead.proposal || "",
-        },
-        history: [],
-      }));
-
-      setLeads(formattedLeads);
+      setLeads(leadsData.map(fromDbLead));
     } else if (leadsError) {
       console.error("Error cargando leads:", leadsError);
     }
@@ -416,117 +515,36 @@ useEffect(() => {
 const saveLead = async (e) => {
   e.preventDefault();
 
-  const isNew = !leads.find((l) => l.id === selectedLead.id);
-  let leadToSave = { ...selectedLead };
-  leadToSave.lastContactDate = new Date().toISOString();
-
-  const dbLead = {
-    id: leadToSave.id,
-    name: leadToSave.name,
-    company: leadToSave.company,
-    email: leadToSave.email,
-    phone: leadToSave.phone,
-
-    capture_source: leadToSave.captureSource,
-    campaign: leadToSave.campaign,
-    utm_source: leadToSave.utmSource,
-    utm_medium: leadToSave.utmMedium,
-    utm_campaign: leadToSave.utmCampaign,
-
-    entry_level: leadToSave.entryLevel,
-    recommended_level: leadToSave.recommendedLevel,
-
-    status: leadToSave.status,
-    call_status: leadToSave.callStatus,
-    owner: leadToSave.owner,
-
-    value: Number(leadToSave.value || 0),
-    probability: Number(leadToSave.probability || 0),
-    lost_reason: leadToSave.lostReason,
-    recycle_date: leadToSave.recycleDate || null,
-    recycle_notes: leadToSave.recycleNotes,
-
-    pain_point: leadToSave.painPoint,
-    business_impact: leadToSave.businessImpact,
-    attempted_solutions: leadToSave.attemptedSolutions,
-    urgency: leadToSave.urgency,
-    fit: leadToSave.fit,
-
-    next_action: leadToSave.nextAction,
-    next_action_type: leadToSave.nextActionType,
-    next_action_date: leadToSave.nextActionDate || null,
-    next_action_priority: leadToSave.nextActionPriority,
-
-    website: leadToSave.links?.website || "",
-    linkedin: leadToSave.links?.linkedin || "",
-    proposal: leadToSave.links?.proposal || "",
-
-    notes: leadToSave.notes,
-
-    created_at: leadToSave.createdAt || new Date().toISOString(),
-    last_contact_date: leadToSave.lastContactDate || new Date().toISOString(),
-    stage_entered_at: leadToSave.stageEnteredAt || new Date().toISOString(),
-  };
+  const oldLead = leads.find((l) => l.id === selectedLead.id);
+  const isNew = !oldLead;
+  const now = new Date().toISOString();
+  const leadToSave = { ...selectedLead, lastContactDate: now };
+  let history = [...(selectedLead.history || [])];
 
   if (isNew) {
-    const { error } = await supabase.from("crm_leads").insert([dbLead]);
-
-    if (error) {
-      console.error("Error creando lead:", error);
-      alert("Error guardando el lead");
-      return;
-    }
-
-    setLeads([
-      {
-        ...leadToSave,
-        history: [createHistoryEntry("creation", `Lead creado. Origen: ${leadToSave.captureSource}`)],
-      },
-      ...leads,
-    ]);
+    history.unshift(createHistoryEntry("creation", `Lead creado. Origen: ${leadToSave.captureSource}`));
   } else {
-    const oldLead = leads.find((l) => l.id === selectedLead.id);
-    let newHistory = [...(oldLead?.history || [])];
-
-    if (oldLead?.status !== leadToSave.status) {
-      newHistory.unshift(
-        createHistoryEntry("status_change", `Estado cambió: ${oldLead.status} ➔ ${leadToSave.status}`)
-      );
-      dbLead.stage_entered_at = new Date().toISOString();
-      leadToSave.stageEnteredAt = dbLead.stage_entered_at;
+    if (oldLead.status !== leadToSave.status) {
+      history.unshift(createHistoryEntry("status_change", `Estado cambió: ${oldLead.status} ➔ ${leadToSave.status}`));
+      leadToSave.stageEnteredAt = now;
     }
-
-    if (oldLead?.probability !== leadToSave.probability) {
-      newHistory.unshift(
-        createHistoryEntry("prob_change", `Probabilidad: ${oldLead.probability}% ➔ ${leadToSave.probability}%`)
-      );
+    if (Number(oldLead.probability) !== Number(leadToSave.probability)) {
+      history.unshift(createHistoryEntry("prob_change", `Probabilidad: ${oldLead.probability}% ➔ ${leadToSave.probability}%`));
     }
-
-    if (oldLead?.nextActionDate !== leadToSave.nextActionDate) {
-      newHistory.unshift(
-        createHistoryEntry(
-          "action_change",
-          `Nueva acción: ${leadToSave.nextActionType} para el ${leadToSave.nextActionDate}`
-        )
-      );
+    if (oldLead.nextActionDate !== leadToSave.nextActionDate) {
+      history.unshift(createHistoryEntry("action_change", `Nueva acción: ${leadToSave.nextActionType} para el ${leadToSave.nextActionDate}`));
     }
+  }
+  leadToSave.history = history;
 
-    const { error } = await supabase
-      .from("crm_leads")
-      .update(dbLead)
-      .eq("id", leadToSave.id);
-
-    if (error) {
-      console.error("Error actualizando lead:", error);
-      alert("Error actualizando el lead");
-      return;
-    }
-
-    leadToSave.history = newHistory;
-
-    setLeads(leads.map((l) => (l.id === leadToSave.id ? leadToSave : l)));
+  const error = await persistLead(leadToSave, isNew);
+  if (error) {
+    console.error("Error guardando lead:", error);
+    alert(`Error guardando el lead: ${error.message || ""}`);
+    return;
   }
 
+  setLeads(isNew ? [leadToSave, ...leads] : leads.map((l) => (l.id === leadToSave.id ? leadToSave : l)));
   closeLeadModal();
 };
 
@@ -552,9 +570,17 @@ const saveLead = async (e) => {
          status: targetStageTitle, 
          lastContactDate: new Date().toISOString(),
          stageEnteredAt: new Date().toISOString(), // NUEVO: Resetear tiempo en etapa al hacer drag & drop
-         history: [createHistoryEntry('status_change', `Movido a ${targetStageTitle} en Pipeline`), ...lead.history]
+         history: [createHistoryEntry('status_change', `Movido a ${targetStageTitle} en Pipeline`), ...(lead.history || [])]
        };
+       const previousLeads = leads;
        setLeads(leads.map(l => l.id === draggedLeadId ? updatedLead : l));
+       persistLead(updatedLead, false).then((error) => {
+         if (error) {
+           console.error("Error moviendo lead:", error);
+           alert(`No se pudo guardar el cambio de etapa: ${error.message || ""}`);
+           setLeads(previousLeads);
+         }
+       });
     }
     setDraggedLeadId(null);
   };
