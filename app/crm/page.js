@@ -679,9 +679,13 @@ const saveLead = async (e) => {
   const openEmailIn = (target) => {
     const to = recipientsOf(selectedLead).join(',');
     const { subject, body } = emailDraft;
-    const url = target === 'gmail'
-      ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
-      : `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    const q = (v) => encodeURIComponent(v);
+    const urls = {
+      outlook: `https://outlook.office.com/mail/deeplink/compose?to=${q(to)}&subject=${q(subject)}&body=${q(body)}`,
+      gmail: `https://mail.google.com/mail/?view=cm&fs=1&to=${q(to)}&su=${q(subject)}&body=${q(body)}`,
+      mailto: `mailto:${to}?subject=${q(subject)}&body=${q(body)}`,
+    };
+    const url = urls[target] || urls.mailto;
     window.open(url, '_blank', 'noopener');
   };
 
@@ -1362,14 +1366,15 @@ const saveLead = async (e) => {
                         <input value={emailDraft.subject} onChange={(e) => setEmailDraft({ ...emailDraft, subject: e.target.value })} className="w-full p-3 border border-gray-300 rounded-xl text-sm font-bold" placeholder="Asunto" />
                         <textarea rows="14" value={emailDraft.body} onChange={(e) => setEmailDraft({ ...emailDraft, body: e.target.value })} className="w-full p-3 border border-gray-300 rounded-xl text-sm leading-relaxed" />
                         <div className="flex flex-wrap gap-2">
-                          <button type="button" onClick={() => openEmailIn('gmail')} className="px-4 py-2.5 bg-[#162C4B] text-white text-sm font-bold rounded-xl flex items-center gap-2"><Send className="w-4 h-4"/> Abrir en Gmail</button>
+                          <button type="button" onClick={() => openEmailIn('outlook')} className="px-4 py-2.5 bg-[#162C4B] text-white text-sm font-bold rounded-xl flex items-center gap-2"><Send className="w-4 h-4"/> Abrir en Outlook</button>
+                          <button type="button" onClick={() => openEmailIn('gmail')} className="px-4 py-2.5 border border-gray-300 text-sm font-bold rounded-xl flex items-center gap-2"><Mail className="w-4 h-4"/> Gmail</button>
                           <button type="button" onClick={() => openEmailIn('mailto')} className="px-4 py-2.5 border border-gray-300 text-sm font-bold rounded-xl flex items-center gap-2"><Mail className="w-4 h-4"/> App de correo</button>
                           <button type="button" onClick={copyEmail} className="px-4 py-2.5 border border-gray-300 text-sm font-bold rounded-xl flex items-center gap-2"><Copy className="w-4 h-4"/> Copiar</button>
                           <button type="button" onClick={markEmailSent} className="px-4 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl flex items-center gap-2 sm:ml-auto"><CheckCircle2 className="w-4 h-4"/> Marcar como enviado</button>
                         </div>
                       </div>
                     ) : (
-                      <p className="text-sm text-gray-500">Redacta un borrador con los datos del lead (origen, dolor, oferta de empleo…). Luego lo abres en Gmail, lo revisas y lo envías. Al marcarlo como enviado queda en el historial y se programa el seguimiento a 7 días.</p>
+                      <p className="text-sm text-gray-500">Redacta un borrador con los datos del lead (origen, dolor, oferta de empleo…). Luego lo abres en Outlook (o Gmail), lo revisas y lo envías desde tu cuenta. Al marcarlo como enviado queda en el historial y se programa el seguimiento a 7 días.</p>
                     )}
                     {emailNotice && <p className="text-xs font-semibold text-[#1E83E4] mt-3">{emailNotice}</p>}
                   </div>
