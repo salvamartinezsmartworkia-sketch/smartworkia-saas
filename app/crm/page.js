@@ -8,7 +8,7 @@ import {
   XCircle, TrendingUp, Target, Briefcase, ChevronRight, Activity,
   Settings, GripVertical, Trash2, Clock, Link as LinkIcon, 
   History, MessageSquare, AlertTriangle, Sparkles, Trophy, Timer, 
-  BarChart3, PieChart, TrendingDown, Hourglass, RefreshCcw, Megaphone
+  BarChart3, PieChart, TrendingDown, Hourglass, RefreshCcw, Megaphone, Menu, Send, Copy, Filter, UserPlus
 } from 'lucide-react';
 
 // --- CONSTANTES Y CATÁLOGOS ---
@@ -208,7 +208,8 @@ const createEmptyLead = (captureSources, pipelineStages) => {
     nextActionType: 'Llamada',
     nextActionDate: '',
     nextActionPriority: 'Normal',
-    links: { website: '', linkedin: '', proposal: '' },
+    links: { website: '', linkedin: '', proposal: '', offer: '' },
+    contacts: [],
     notes: '',
     createdAt: timestamp,
     lastContactDate: timestamp,
@@ -218,7 +219,7 @@ const createEmptyLead = (captureSources, pipelineStages) => {
 };
 
 // --- MAPEO BASE DE DATOS (snake_case) <-> PANTALLA (camelCase) ---
-const parseHistory = (value) => {
+const parseJsonArray = (value) => {
   if (Array.isArray(value)) return value;
   if (typeof value === "string") {
     try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
@@ -260,12 +261,14 @@ const fromDbLead = (row) => ({
     website: row.website || '',
     linkedin: row.linkedin || '',
     proposal: row.proposal || '',
+    offer: row.offer_url || '',
   },
   notes: row.notes || '',
   createdAt: row.created_at || new Date().toISOString(),
   lastContactDate: row.last_contact_date || row.created_at || '',
   stageEnteredAt: row.stage_entered_at || row.created_at || '',
-  history: parseHistory(row.history),
+  contacts: parseJsonArray(row.contacts),
+  history: parseJsonArray(row.history),
 });
 
 const toDbLead = (lead) => ({
@@ -301,7 +304,9 @@ const toDbLead = (lead) => ({
   website: lead.links?.website || "",
   linkedin: lead.links?.linkedin || "",
   proposal: lead.links?.proposal || "",
+  offer_url: lead.links?.offer || "",
   notes: lead.notes,
+  contacts: (lead.contacts || []).filter((c) => c && (c.name || c.email || c.phone)),
   history: lead.history || [],
   created_at: lead.createdAt || new Date().toISOString(),
   last_contact_date: lead.lastContactDate || new Date().toISOString(),
@@ -315,13 +320,48 @@ const persistLead = async (lead, isNew) => {
   const run = (payload) => (isNew
     ? supabase.from("crm_leads").insert([payload])
     : supabase.from("crm_leads").update(payload).eq("id", lead.id));
-  let { error } = await run(row);
-  if (error && /history/i.test(error.message || "")) {
-    console.warn("La columna 'history' no existe en crm_leads; guardando sin historial. Ejecuta la migración de supabase/migrations.");
-    const { history, ...withoutHistory } = row;
-    ({ error } = await run(withoutHistory));
+  let payload = { ...row };
+  let { error } = await run(payload);
+  for (const optional of ["history", "contacts", "offer_url"]) {
+    if (!error || !new RegExp(optional, "i").test(error.message || "")) continue;
+    console.warn(`La columna '${optional}' no existe en crm_leads; guardando sin ella. Ejecuta las migraciones de supabase/migrations.`);
+    delete payload[optional];
+    ({ error } = await run(payload));
   }
   return error;
+};
+
+// --- CORREO: PLANTILLA BASE (sin coste; la IA la mejora si está configurada) ---
+const isoDateInDays = (days) => new Date(Date.now() + days * 86400000).toISOString().split('T')[0];
+const firstNames = (name = '') => name.split(/[\/,;]| y /).map((n) => n.trim().split(' ')[0]).filter(Boolean).join(' y ');
+const recipientsOf = (lead) => (lead.email || '').split(/[;,\s]+/).filter((e) => e.includes('@'));
+
+const buildTemplateEmail = (lead) => {
+  const greetingName = firstNames(lead.name);
+  const greeting = greetingName ? `Hola, ${greetingName}:` : 'Hola:';
+  const pain = (lead.painPoint || '').trim();
+  const signature = `Un saludo,\n\nSalva\nSmartWorkIA\nsmartworkia.com`;
+  if (lead.captureSource === 'Oferta de empleo') {
+    return {
+      subject: `Vuestra oferta de empleo: otra forma de cubrirla`,
+      body: `${greeting}\n\nHe visto que estáis buscando incorporar a una persona a vuestro equipo. No os escribo como candidato. Os escribo porque creo que puedo ayudaros a cubrir esa necesidad de otra manera.\n\nLlevo más de 20 años en operaciones, logística y transporte, y conozco bien el día a día de una oficina como la vuestra. ${pain ? `Varias de las tareas que describís (${pain.charAt(0).toLowerCase() + pain.slice(1).replace(/\.$/, '')}) se pueden automatizar en buena parte con IA` : 'Buena parte de esas tareas se puede automatizar hoy con IA'}, muchas veces con las herramientas que ya usáis.\n\nEn SmartWorkIA empezamos con un diagnóstico rápido. Vemos qué se puede automatizar, cuántas horas liberáis y qué cuesta eso comparado con una contratación. Y no nos quedamos en el informe: si hace falta, desarrollamos herramientas a medida, encajadas con los programas que ya usáis. No se trata necesariamente de no contratar. La idea es que vuestro equipo dedique su tiempo a lo que de verdad aporta.\n\n¿Os encaja tomar un café o hacer una llamada de 20 minutos esta semana o la próxima?\n\n${signature}`,
+    };
+  }
+  return {
+    subject: `${lead.company ? `${lead.company}: ` : ''}siguiente paso`,
+    body: `${greeting}\n\n${pain ? `Hemos hablado de ${pain.charAt(0).toLowerCase() + pain.slice(1).replace(/\.$/, '')}. ` : ''}Te escribo para proponerte el siguiente paso: un diagnóstico rápido para ver qué procesos se pueden simplificar o automatizar con IA, cuántas horas se liberan y qué impacto tiene en el negocio.\n\n${lead.nextAction ? `Propuesta: ${lead.nextAction}${lead.nextActionDate ? ` (${new Date(lead.nextActionDate).toLocaleDateString('es-ES')})` : ''}.\n\n` : ''}¿Te encaja una llamada de 20 minutos esta semana o la próxima?\n\n${signature}`,
+  };
+};
+
+// --- EMBUDO: etapa máxima alcanzada por cada lead (usa el historial) ---
+const stagesSeenByLead = (lead) => {
+  const seen = new Set([lead.status]);
+  (lead.history || []).forEach((h) => {
+    const d = h?.details || '';
+    const arrow = d.split('➔'); if (arrow.length > 1) { seen.add(arrow[0].replace(/^Estado cambió:\s*/, '').trim()); seen.add(arrow[1].trim()); }
+    const moved = d.match(/^Movido a (.+?) en Pipeline$/); if (moved) seen.add(moved[1].trim());
+  });
+  return seen;
 };
 
 // --- COMPONENTES AUXILIARES ---
@@ -485,7 +525,22 @@ useEffect(() => {
       return { stage: stage.title, count, avgDays };
     }).filter(s => s.count > 0).sort((a,b) => b.avgDays - a.avgDays);
 
+    const funnelStages = [...pipelineStages.filter((st) => !st.title.includes('Ganado') && !st.title.includes('Perdido')).map((st) => st.title), 'Cerrado Ganado'];
+    const funnelReach = funnelStages.map(() => 0);
+    leads.forEach((lead) => {
+      const seen = stagesSeenByLead(lead);
+      let max = -1;
+      funnelStages.forEach((title, i) => { if (seen.has(title)) max = Math.max(max, i); });
+      for (let i = 0; i <= max; i++) funnelReach[i] += 1;
+    });
+    const funnel = funnelStages.map((stage, i) => ({
+      stage, count: funnelReach[i],
+      pctOfTotal: funnelReach[0] ? Math.round((funnelReach[i] / funnelReach[0]) * 100) : 0,
+      conversion: i === 0 ? null : (funnelReach[i - 1] ? Math.round((funnelReach[i] / funnelReach[i - 1]) * 100) : 0),
+    }));
+
     return {
+      funnel,
       total: leads.length, active: activeLeads.length,
       won: wonLeads.length, lost: leads.filter(l => l.status === 'Cerrado Perdido').length,
       pipelineValue: activeLeads.reduce((acc, l) => acc + (Number(l.value) || 0), 0),
@@ -507,6 +562,7 @@ useEffect(() => {
     }
     setModalTab('general');
     setNewNote('');
+    setEmailDraft({ subject: '', body: '' }); setEmailNotice('');
     setIsModalOpen(true);
   };
 
@@ -547,6 +603,117 @@ const saveLead = async (e) => {
   setLeads(isNew ? [leadToSave, ...leads] : leads.map((l) => (l.id === leadToSave.id ? leadToSave : l)));
   closeLeadModal();
 };
+
+  const deleteLead = async () => {
+    if (!selectedLead || !leads.find((l) => l.id === selectedLead.id)) return;
+    if (!window.confirm(`¿Borrar "${selectedLead.company || selectedLead.name}"? No se puede deshacer.`)) return;
+    const { error } = await supabase.from("crm_leads").delete().eq("id", selectedLead.id);
+    if (error) { alert(`No se pudo borrar el lead: ${error.message || ""}`); return; }
+    setLeads(leads.filter((l) => l.id !== selectedLead.id));
+    closeLeadModal();
+  };
+
+  // --- IMPORTACIÓN DE LISTAS ---
+  const [isImportOpen, setIsImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importSource, setImportSource] = useState('Oferta de empleo');
+  const [importing, setImporting] = useState(false);
+
+  const parseImportText = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+    const cols = line.split(line.includes('\t') ? '\t' : ';').map((c) => c.trim());
+    return { company: cols[0] || '', name: cols[1] || '', email: cols[2] || '', phone: cols[3] || '', offer: cols[4] || '', notes: cols[5] || '' };
+  }).filter((r) => r.company && r.company.toLowerCase() !== 'empresa');
+
+  const importLeads = async () => {
+    const parsed = parseImportText(importText);
+    if (parsed.length === 0) { alert('No hay filas válidas. Formato: Empresa; Contacto; Email; Teléfono; Enlace oferta; Notas'); return; }
+    setImporting(true);
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
+    const newLeads = parsed.map((r) => {
+      const lead = createEmptyLead(captureSources, pipelineStages);
+      return {
+        ...lead, company: r.company, name: r.name, email: r.email, phone: r.phone, notes: r.notes,
+        captureSource: importSource, campaign: importSource === 'Oferta de empleo' ? 'Ofertas de empleo administrativo' : '',
+        links: { ...lead.links, offer: r.offer },
+        nextAction: r.email ? 'Enviar correo de propuesta de diagnóstico' : 'Verificar oferta y conseguir contacto',
+        nextActionType: 'Email', nextActionDate: tomorrow,
+        history: [createHistoryEntry('creation', `Lead importado. Origen: ${importSource}`)],
+      };
+    });
+    const { error } = await supabase.from("crm_leads").insert(newLeads.map(toDbLead));
+    setImporting(false);
+    if (error) { alert(`Error importando: ${error.message || ""}`); return; }
+    setLeads([...newLeads, ...leads]);
+    setImportText(''); setIsImportOpen(false);
+    alert(`${newLeads.length} leads importados.`);
+  };
+
+  // --- CORREO DESDE LA FICHA ---
+  const [emailDraft, setEmailDraft] = useState({ subject: '', body: '' });
+  const [emailLoading, setEmailLoading] = useState(false);
+  const [emailNotice, setEmailNotice] = useState('');
+
+  const generateEmailDraft = async () => {
+    if (!selectedLead) return;
+    setEmailLoading(true); setEmailNotice('');
+    const fallback = buildTemplateEmail(selectedLead);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const res = await fetch('/api/crm/draft-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}) },
+        body: JSON.stringify({ lead: { ...selectedLead, history: (selectedLead.history || []).slice(0, 8) }, template: fallback }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.subject && data?.body) { setEmailDraft({ subject: data.subject, body: data.body }); setEmailNotice('Borrador redactado con IA. Revísalo antes de enviar.'); setEmailLoading(false); return; }
+      }
+      setEmailDraft(fallback);
+      setEmailNotice(res.status === 501 ? 'Borrador desde plantilla (la IA no está activada en el servidor).' : 'Borrador desde plantilla.');
+    } catch {
+      setEmailDraft(fallback); setEmailNotice('Borrador desde plantilla.');
+    }
+    setEmailLoading(false);
+  };
+
+  const openEmailIn = (target) => {
+    const to = recipientsOf(selectedLead).join(',');
+    const { subject, body } = emailDraft;
+    const url = target === 'gmail'
+      ? `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(to)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+      : `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    window.open(url, '_blank', 'noopener');
+  };
+
+  const copyEmail = async () => {
+    try { await navigator.clipboard.writeText(`${emailDraft.subject}\n\n${emailDraft.body}`); setEmailNotice('Copiado al portapapeles.'); }
+    catch { setEmailNotice('No se pudo copiar; selecciona el texto a mano.'); }
+  };
+
+  const markEmailSent = async () => {
+    if (!selectedLead || !leads.find((l) => l.id === selectedLead.id)) { setEmailNotice('Guarda primero el lead.'); return; }
+    const followUp = isoDateInDays(7);
+    const updated = {
+      ...selectedLead,
+      lastContactDate: new Date().toISOString(),
+      nextAction: `Seguimiento del correo: "${emailDraft.subject}"`,
+      nextActionType: 'Email', nextActionDate: followUp,
+      history: [createHistoryEntry('email_sent', `Correo enviado: "${emailDraft.subject}"`), ...(selectedLead.history || [])],
+    };
+    const error = await persistLead(updated, false);
+    if (error) { setEmailNotice(`No se pudo registrar: ${error.message || ''}`); return; }
+    setSelectedLead(updated);
+    setLeads(leads.map((l) => (l.id === updated.id ? updated : l)));
+    setEmailNotice(`Registrado. Seguimiento programado para el ${new Date(followUp).toLocaleDateString('es-ES')}.`);
+  };
+
+  // --- CONTACTOS ADICIONALES ---
+  const updateContact = (index, field, value) => setSelectedLead((prev) => ({ ...prev, contacts: (prev.contacts || []).map((c, i) => (i === index ? { ...c, [field]: value } : c)) }));
+  const addContact = () => setSelectedLead((prev) => ({ ...prev, contacts: [...(prev.contacts || []), { name: '', role: '', email: '', phone: '' }] }));
+  const removeContact = (index) => setSelectedLead((prev) => ({ ...prev, contacts: (prev.contacts || []).filter((_, i) => i !== index) }));
+
+  const [isNavOpen, setIsNavOpen] = useState(false);
+  const goTo = (view) => { setCurrentView(view); setIsNavOpen(false); };
 
   const updateSelectedLead = (field, value) => {
     if (field.includes('.')) {
@@ -602,16 +769,37 @@ const saveLead = async (e) => {
     setDraggedItemIndex(null); setDragOverItemIndex(null); setDragType(null);
   };
 
-  const addSource = (e) => {
+  const addSource = async (e) => {
     e.preventDefault(); if (!newSourceInput.trim()) return;
-    setCaptureSources([...captureSources, { id: `src_${Date.now()}`, label: newSourceInput.trim() }]); setNewSourceInput('');
+    const item = { id: `src_${Date.now()}`, label: newSourceInput.trim() };
+    const { error } = await supabase.from("crm_capture_sources").insert([item]);
+    if (error) { alert(`No se pudo guardar el canal: ${error.message || ""}`); return; }
+    setCaptureSources([...captureSources, item]); setNewSourceInput('');
   };
-  const removeSource = (id) => setCaptureSources(captureSources.filter(s => s.id !== id));
-  const addStage = (e) => {
+  const removeSource = async (id) => {
+    const source = captureSources.find(s => s.id === id);
+    const inUse = leads.filter(l => l.captureSource === source?.label).length;
+    if (!window.confirm(inUse ? `"${source?.label}" lo usan ${inUse} leads (conservarán el texto). ¿Borrar el canal?` : `¿Borrar el canal "${source?.label}"?`)) return;
+    const { error } = await supabase.from("crm_capture_sources").delete().eq("id", id);
+    if (error) { alert(`No se pudo borrar el canal: ${error.message || ""}`); return; }
+    setCaptureSources(captureSources.filter(s => s.id !== id));
+  };
+  const addStage = async (e) => {
     e.preventDefault(); if (!newStageInput.trim()) return;
-    setPipelineStages([...pipelineStages, { id: `p_${Date.now()}`, title: newStageInput.trim() }]); setNewStageInput('');
+    const item = { id: `p_${Date.now()}`, title: newStageInput.trim() };
+    const { error } = await supabase.from("crm_pipeline_stages").insert([item]);
+    if (error) { alert(`No se pudo guardar la etapa: ${error.message || ""}`); return; }
+    setPipelineStages([...pipelineStages, item]); setNewStageInput('');
   };
-  const removeStage = (id) => setPipelineStages(pipelineStages.filter(s => s.id !== id));
+  const removeStage = async (id) => {
+    const stage = pipelineStages.find(s => s.id === id);
+    const inUse = leads.filter(l => l.status === stage?.title).length;
+    if (inUse) { alert(`No se puede borrar "${stage?.title}": tiene ${inUse} leads. Muévelos antes a otra etapa.`); return; }
+    if (!window.confirm(`¿Borrar la etapa "${stage?.title}"?`)) return;
+    const { error } = await supabase.from("crm_pipeline_stages").delete().eq("id", id);
+    if (error) { alert(`No se pudo borrar la etapa: ${error.message || ""}`); return; }
+    setPipelineStages(pipelineStages.filter(s => s.id !== id));
+  };
 
   const generateAISummary = () => {
     if (!selectedLead || !selectedLead.company) return "Rellena los datos de la empresa para generar un resumen.";
@@ -658,6 +846,23 @@ const saveLead = async (e) => {
       </div>
 
       {/* BLOQUE 2: SALUD FINANCIERA */}
+      {/* EMBUDO DE CONVERSIÓN */}
+      <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6">
+        <h3 className="font-bold text-[#162C4B] flex items-center gap-2 mb-1"><Filter className="w-5 h-5 text-[#1E83E4]"/> Embudo de conversión</h3>
+        <p className="text-xs text-gray-500 mb-5">Cuántos leads llegan a cada etapa y qué porcentaje pasa de la anterior. La etapa con peor conversión es tu cuello de botella.</p>
+        <div className="space-y-3">
+          {kpis.funnel.map((f) => (
+            <div key={f.stage} className="flex items-center gap-3">
+              <span className="w-28 sm:w-40 shrink-0 text-xs font-bold text-slate-600 truncate" title={f.stage}>{f.stage}</span>
+              <div className="flex-1 bg-slate-100 rounded-lg h-7 overflow-hidden">
+                <div className={`h-full rounded-lg flex items-center px-2 text-[11px] font-bold text-white ${f.stage.includes('Ganado') ? 'bg-emerald-500' : 'bg-[#1E83E4]'}`} style={{ width: `${Math.max(f.pctOfTotal, f.count ? 8 : 0)}%` }}>{f.count || ''}</div>
+              </div>
+              <span className={`w-14 shrink-0 text-right text-xs font-bold ${f.conversion === null ? 'text-gray-300' : f.conversion < 30 ? 'text-red-500' : f.conversion < 60 ? 'text-amber-500' : 'text-emerald-600'}`}>{f.conversion === null ? '—' : `${f.conversion}%`}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
           <p className="text-sm font-medium text-gray-500">Valor Bruto Activo</p>
@@ -937,8 +1142,11 @@ const saveLead = async (e) => {
 
   const renderLeadsList = () => (
     <div className="animate-in fade-in duration-300">
-      <div className="flex justify-between items-center mb-6">
-        <h2 className="text-2xl font-bold text-[#162C4B]">Directorio de Oportunidades</h2>
+      <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-3 mb-6">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-2xl font-bold text-[#162C4B]">Directorio de Oportunidades</h2>
+          <button onClick={() => setIsImportOpen(true)} className="md:hidden px-3 py-2 rounded-lg font-bold text-xs text-[#162C4B] border border-gray-200">Importar</button>
+        </div>
         <div className="flex flex-wrap gap-2">
            <button onClick={() => setActiveFilter('all')} className={`text-xs px-3 py-1.5 rounded-md border font-medium ${activeFilter === 'all' ? 'bg-slate-800 text-white' : 'bg-white text-slate-600 border-slate-200'}`}>Todos</button>
            <button onClick={() => setActiveFilter('overdue')} className={`text-xs px-3 py-1.5 rounded-md border font-medium flex items-center gap-1 ${activeFilter === 'overdue' ? 'bg-red-100 text-red-800 border-red-200' : 'bg-white text-slate-600 border-slate-200'}`}><AlertCircle className="w-3 h-3"/> Vencidos</button>
@@ -948,14 +1156,14 @@ const saveLead = async (e) => {
            <button onClick={() => setActiveFilter('noAction')} className={`text-xs px-3 py-1.5 rounded-md border font-medium flex items-center gap-1 ${activeFilter === 'noAction' ? 'bg-blue-100 text-blue-800 border-blue-200' : 'bg-white text-slate-600 border-slate-200'}`}><Clock className="w-3 h-3"/> Sin acción</button>
         </div>
       </div>
-      <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+      <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="bg-slate-50 border-b border-gray-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
             <tr>
               <th className="p-4">Empresa / Contacto</th>
-              <th className="p-4">Nivel / Atribución</th>
+              <th className="p-4 hidden md:table-cell">Nivel / Atribución</th>
               <th className="p-4">Estado</th>
-              <th className="p-4">Valor Pond.</th>
+              <th className="p-4 hidden md:table-cell">Valor Pond.</th>
               <th className="p-4">Siguiente Acción</th>
               <th className="p-4"></th>
             </tr>
@@ -967,7 +1175,7 @@ const saveLead = async (e) => {
                   <p className="font-bold text-[#162C4B]">{lead.company}</p>
                   <p className="text-xs text-gray-500">{lead.name}</p>
                 </td>
-                <td className="p-4">
+                <td className="p-4 hidden md:table-cell">
                   <LevelBadge level={lead.entryLevel} />
                   <p className="text-[10px] text-gray-400 mt-1 max-w-[120px] truncate" title={lead.campaign || lead.captureSource}>{lead.campaign || lead.captureSource}</p>
                 </td>
@@ -982,7 +1190,7 @@ const saveLead = async (e) => {
                     </p>
                   )}
                 </td>
-                <td className="p-4">
+                <td className="p-4 hidden md:table-cell">
                   <p className="font-bold text-slate-700">{formatCurrency(lead.value * lead.probability / 100)}</p>
                   <p className="text-[10px] text-gray-400">de {formatCurrency(lead.value)} ({lead.probability}%)</p>
                 </td>
@@ -990,7 +1198,7 @@ const saveLead = async (e) => {
                   <p className="text-xs font-bold text-slate-700">{lead.nextActionType}</p>
                   <p className="text-xs text-slate-500 truncate">{lead.nextAction}</p>
                 </td>
-                <td className="p-4 text-right">
+                <td className="p-4 text-right hidden sm:table-cell">
                   <ChevronRight className="w-5 h-5 text-gray-300" />
                 </td>
               </tr>
@@ -1097,17 +1305,17 @@ const saveLead = async (e) => {
     const isLost = selectedLead.status === 'Cerrado Perdido';
 
     return (
-      <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex justify-center items-center p-4 sm:p-8 animate-in fade-in">
-        <div className="bg-white w-full max-w-[800px] max-h-[95vh] rounded-2xl shadow-2xl flex flex-col animate-in zoom-in-95 duration-300 overflow-hidden">
+      <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex justify-center items-center p-0 sm:p-8 animate-in fade-in">
+        <div className="bg-white w-full max-w-[800px] h-full sm:h-auto sm:max-h-[95vh] rounded-none sm:rounded-2xl shadow-2xl flex flex-col animate-in zoom-in-95 duration-300 overflow-hidden">
           
           {/* Cabecera Modal */}
-          <div className="px-8 py-6 border-b border-gray-100 flex justify-between items-start bg-slate-50/80">
+          <div className="px-4 sm:px-8 py-4 sm:py-6 border-b border-gray-100 flex justify-between items-start bg-slate-50/80">
             <div className="flex-1">
               <div className="flex items-center gap-3 mb-2">
-                <h2 className="text-2xl font-black text-[#162C4B] tracking-tight">{selectedLead.company || 'Nueva Oportunidad'}</h2>
+                <h2 className="text-xl sm:text-2xl font-black text-[#162C4B] tracking-tight">{selectedLead.company || 'Nueva Oportunidad'}</h2>
                 {selectedLead.company && <LevelBadge level={selectedLead.entryLevel} />}
               </div>
-              <div className="flex items-center gap-6 text-sm text-gray-500 font-medium">
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm text-gray-500 font-medium">
                  <span className="flex items-center gap-1.5"><Users className="w-4 h-4"/> {selectedLead.name || 'Sin contacto'}</span>
                  <span className="flex items-center gap-1.5"><Target className="w-4 h-4"/> Owner: {selectedLead.owner}</span>
               </div>
@@ -1118,23 +1326,56 @@ const saveLead = async (e) => {
           </div>
 
           {/* Sistema de Pestañas */}
-          <div className="flex px-8 border-b border-gray-200 bg-white pt-2">
+          <div className="flex px-2 sm:px-8 border-b border-gray-200 bg-white pt-2 overflow-x-auto">
             {[
               { id: 'general', label: '1. Pipeline & Datos', icon: LayoutDashboard },
               { id: 'diagnostico', label: '2. Diagnóstico & Acción', icon: Briefcase },
-              { id: 'historial', label: '3. Historial (Log)', icon: History }
+              { id: 'historial', label: '3. Historial (Log)', icon: History },
+              { id: 'correo', label: '4. Correo', icon: Mail }
             ].map(tab => (
               <button key={tab.id} type="button" onClick={() => setModalTab(tab.id)}
-                className={`px-6 py-3 font-bold text-sm flex items-center gap-2 border-b-2 transition-colors ${modalTab === tab.id ? 'border-[#1E83E4] text-[#1E83E4]' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
+                className={`px-3 sm:px-6 py-3 font-bold text-sm flex items-center gap-2 border-b-2 whitespace-nowrap transition-colors ${modalTab === tab.id ? 'border-[#1E83E4] text-[#1E83E4]' : 'border-transparent text-gray-500 hover:text-gray-800'}`}>
                 <tab.icon className="w-4 h-4"/> {tab.label}
               </button>
             ))}
           </div>
 
           {/* Cuerpo Modal Scrollable */}
-          <div className="flex-1 overflow-y-auto bg-gray-50/30 p-8">
+          <div className="flex-1 overflow-y-auto bg-gray-50/30 p-4 sm:p-8">
             <form id="leadForm" onSubmit={saveLead} className="space-y-8 max-w-3xl mx-auto">
               
+              {/* --- PESTAÑA 4: CORREO --- */}
+              {modalTab === 'correo' && (
+                <div className="space-y-5 animate-in fade-in">
+                  <div className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                      <div>
+                        <h3 className="font-bold text-[#162C4B]">Correo para {selectedLead.company || 'este lead'}</h3>
+                        <p className="text-xs text-gray-500">Para: {recipientsOf(selectedLead).join(', ') || 'sin email (añádelo en la pestaña 1)'}</p>
+                      </div>
+                      <button type="button" onClick={generateEmailDraft} disabled={emailLoading} className="px-5 py-2.5 bg-[#1E83E4] hover:bg-blue-600 text-white text-sm font-bold rounded-xl flex items-center gap-2 disabled:opacity-50 shrink-0">
+                        <Sparkles className="w-4 h-4"/> {emailLoading ? 'Redactando…' : emailDraft.body ? 'Volver a redactar' : 'Redactar borrador'}
+                      </button>
+                    </div>
+                    {emailDraft.body ? (
+                      <div className="space-y-3">
+                        <input value={emailDraft.subject} onChange={(e) => setEmailDraft({ ...emailDraft, subject: e.target.value })} className="w-full p-3 border border-gray-300 rounded-xl text-sm font-bold" placeholder="Asunto" />
+                        <textarea rows="14" value={emailDraft.body} onChange={(e) => setEmailDraft({ ...emailDraft, body: e.target.value })} className="w-full p-3 border border-gray-300 rounded-xl text-sm leading-relaxed" />
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" onClick={() => openEmailIn('gmail')} className="px-4 py-2.5 bg-[#162C4B] text-white text-sm font-bold rounded-xl flex items-center gap-2"><Send className="w-4 h-4"/> Abrir en Gmail</button>
+                          <button type="button" onClick={() => openEmailIn('mailto')} className="px-4 py-2.5 border border-gray-300 text-sm font-bold rounded-xl flex items-center gap-2"><Mail className="w-4 h-4"/> App de correo</button>
+                          <button type="button" onClick={copyEmail} className="px-4 py-2.5 border border-gray-300 text-sm font-bold rounded-xl flex items-center gap-2"><Copy className="w-4 h-4"/> Copiar</button>
+                          <button type="button" onClick={markEmailSent} className="px-4 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl flex items-center gap-2 sm:ml-auto"><CheckCircle2 className="w-4 h-4"/> Marcar como enviado</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-sm text-gray-500">Redacta un borrador con los datos del lead (origen, dolor, oferta de empleo…). Luego lo abres en Gmail, lo revisas y lo envías. Al marcarlo como enviado queda en el historial y se programa el seguimiento a 7 días.</p>
+                    )}
+                    {emailNotice && <p className="text-xs font-semibold text-[#1E83E4] mt-3">{emailNotice}</p>}
+                  </div>
+                </div>
+              )}
+
               {/* --- PESTAÑA 1: GENERAL --- */}
               {modalTab === 'general' && (
                 <div className="space-y-8 animate-in fade-in">
@@ -1201,7 +1442,7 @@ const saveLead = async (e) => {
                   {/* Datos Empresa */}
                   <div className="bg-white p-6 rounded-2xl border border-gray-200 shadow-sm">
                     <h3 className="text-xs font-black text-slate-400 uppercase tracking-widest mb-4">Información de Contacto</h3>
-                    <div className="grid grid-cols-2 gap-5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">Empresa *</label>
                         <div className="relative"><Building2 className="w-4 h-4 absolute left-3 top-3 text-gray-400" /><input required type="text" value={selectedLead.company} onChange={(e) => updateSelectedLead('company', e.target.value)} className="w-full pl-9 pr-3 py-2.5 border border-gray-300 rounded-xl text-sm" /></div>
@@ -1217,6 +1458,25 @@ const saveLead = async (e) => {
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">Teléfono</label>
                         <div className="relative"><Phone className="w-4 h-4 absolute left-3 top-3 text-gray-400" /><input type="tel" value={selectedLead.phone} onChange={(e) => updateSelectedLead('phone', e.target.value)} className="w-full pl-9 pr-3 py-2.5 border border-gray-300 rounded-xl text-sm" /></div>
+                      </div>
+                    </div>
+
+                    <div className="mt-6 border-t border-gray-100 pt-4">
+                      <div className="flex items-center justify-between mb-3">
+                        <h4 className="text-xs font-bold text-slate-700">Otros contactos en la empresa</h4>
+                        <button type="button" onClick={addContact} className="text-xs font-bold text-[#1E83E4] hover:underline flex items-center gap-1"><UserPlus className="w-3.5 h-3.5"/> Añadir contacto</button>
+                      </div>
+                      {(selectedLead.contacts || []).length === 0 && <p className="text-xs text-gray-400 italic">Sin contactos adicionales.</p>}
+                      <div className="space-y-3">
+                        {(selectedLead.contacts || []).map((c, i) => (
+                          <div key={i} className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_1fr_1fr_auto] gap-2 items-center bg-slate-50 p-3 rounded-xl">
+                            <input placeholder="Nombre" value={c.name || ''} onChange={(e) => updateContact(i, 'name', e.target.value)} className="p-2 border border-gray-300 rounded-lg text-sm" />
+                            <input placeholder="Cargo" value={c.role || ''} onChange={(e) => updateContact(i, 'role', e.target.value)} className="p-2 border border-gray-300 rounded-lg text-sm" />
+                            <input placeholder="Email" type="email" value={c.email || ''} onChange={(e) => updateContact(i, 'email', e.target.value)} className="p-2 border border-gray-300 rounded-lg text-sm" />
+                            <input placeholder="Teléfono" type="tel" value={c.phone || ''} onChange={(e) => updateContact(i, 'phone', e.target.value)} className="p-2 border border-gray-300 rounded-lg text-sm" />
+                            <button type="button" onClick={() => removeContact(i)} className="text-gray-300 hover:text-red-500 p-1 justify-self-end"><Trash2 className="w-4 h-4"/></button>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -1272,6 +1532,10 @@ const saveLead = async (e) => {
                       </div>
                       <div className="flex items-center gap-2">
                          <LinkIcon className="w-4 h-4 text-purple-400"/><input type="url" placeholder="Link Propuesta PDF" value={selectedLead.links?.proposal} onChange={(e) => updateSelectedLead('links.proposal', e.target.value)} className="flex-1 p-2 border-b border-gray-200 text-sm focus:outline-none focus:border-[#1E83E4]"/>
+                      </div>
+                      <div className="flex items-center gap-3">
+                         <LinkIcon className="w-4 h-4 text-emerald-500"/><input type="url" placeholder="Enlace a la oferta de empleo de origen" value={selectedLead.links?.offer || ''} onChange={(e) => updateSelectedLead('links.offer', e.target.value)} className="flex-1 p-2 border-b border-gray-200 text-sm focus:outline-none focus:border-[#1E83E4]"/>
+                         {selectedLead.links?.offer && <a href={selectedLead.links.offer} target="_blank" rel="noopener noreferrer" className="text-xs font-bold text-[#1E83E4] hover:underline">Abrir</a>}
                       </div>
                     </div>
                   </div>
@@ -1434,11 +1698,16 @@ const saveLead = async (e) => {
           </div>
 
           {/* Footer Modal */}
-          <div className="p-6 border-t border-gray-200 bg-white flex justify-end gap-4 shrink-0 shadow-[0_-10px_20px_-10px_rgba(0,0,0,0.05)]">
+          <div className="p-4 sm:p-6 border-t border-gray-200 bg-white flex justify-end gap-2 sm:gap-4 shrink-0 shadow-[0_-10px_20px_-10px_rgba(0,0,0,0.05)]">
+            {leads.some((l) => l.id === selectedLead.id) && (
+              <button type="button" onClick={deleteLead} className="mr-auto px-4 py-3 text-sm font-bold text-red-500 hover:bg-red-50 rounded-xl transition-colors flex items-center gap-2">
+                <Trash2 className="w-4 h-4" /> Borrar
+              </button>
+            )}
             <button type="button" onClick={closeLeadModal} className="px-6 py-3 text-sm font-bold text-gray-500 hover:bg-gray-100 rounded-xl transition-colors">
               Cancelar
             </button>
-            <button type="submit" form="leadForm" className="px-8 py-3 bg-[#162C4B] hover:bg-slate-800 text-white text-sm font-bold rounded-xl shadow-lg shadow-navy/20 transition-all flex items-center gap-2">
+            <button type="submit" form="leadForm" className="px-5 sm:px-8 py-3 bg-[#162C4B] hover:bg-slate-800 text-white text-sm font-bold rounded-xl shadow-lg shadow-navy/20 transition-all flex items-center gap-2">
               Guardar Oportunidad
             </button>
           </div>
@@ -1452,7 +1721,8 @@ const saveLead = async (e) => {
   return (
     <div className="flex h-screen bg-[#F7FBFF] font-sans text-slate-800 overflow-hidden selection:bg-blue-100">
       {/* SIDEBAR */}
-      <aside className="w-64 bg-[#162C4B] text-white flex flex-col shadow-2xl z-10 shrink-0">
+      {isNavOpen && <div className="fixed inset-0 bg-slate-900/50 z-30 md:hidden" onClick={() => setIsNavOpen(false)} />}
+      <aside className={`fixed inset-y-0 left-0 z-40 w-64 bg-[#162C4B] text-white flex flex-col shadow-2xl shrink-0 transform transition-transform duration-200 md:static md:translate-x-0 md:z-10 ${isNavOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         <div className="p-6 border-b border-white/10">
           <div className="flex items-center gap-3">
             <div className="bg-gradient-to-br from-[#1E83E4] to-blue-600 p-2.5 rounded-xl shadow-inner"><TrendingUp className="w-6 h-6 text-white" /></div>
@@ -1469,7 +1739,7 @@ const saveLead = async (e) => {
             { id: 'pipeline', icon: KanbanSquare, label: 'Pipeline Visual' },
             { id: 'leads', icon: Users, label: 'Directorio Leads' },
           ].map(item => (
-            <button key={item.id} onClick={() => setCurrentView(item.id)}
+            <button key={item.id} onClick={() => goTo(item.id)}
               className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-xl transition-all duration-200 ${currentView === item.id ? 'bg-[#1E83E4] text-white font-bold shadow-md' : 'text-slate-300 hover:bg-white/5 font-medium'}`}>
               <item.icon className="w-5 h-5" /> <span className="text-sm">{item.label}</span>
             </button>
@@ -1478,7 +1748,7 @@ const saveLead = async (e) => {
           <div className="pt-6 pb-2">
             <p className="px-4 text-xs font-bold text-slate-500 uppercase tracking-wider">Sistema</p>
           </div>
-          <button onClick={() => setCurrentView('settings')}
+          <button onClick={() => goTo('settings')}
             className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-xl transition-all duration-200 ${currentView === 'settings' ? 'bg-slate-800 text-white font-bold' : 'text-slate-400 hover:bg-white/5 font-medium'}`}>
             <Settings className="w-5 h-5" /> <span className="text-sm">Configuración</span>
           </button>
@@ -1487,18 +1757,24 @@ const saveLead = async (e) => {
 
       {/* ÁREA PRINCIPAL */}
       <main className="flex-1 flex flex-col h-full overflow-hidden relative">
-        <header className="bg-white border-b border-gray-200/80 px-8 py-5 flex justify-between items-center shrink-0 shadow-sm z-0 relative">
-          <div className="relative w-[400px]">
+        <header className="bg-white border-b border-gray-200/80 px-4 md:px-8 py-3 md:py-5 flex justify-between items-center gap-3 shrink-0 shadow-sm z-0 relative">
+          <button onClick={() => setIsNavOpen(true)} className="md:hidden p-2 -ml-1 rounded-lg text-[#162C4B] hover:bg-slate-100" aria-label="Abrir menú"><Menu className="w-6 h-6" /></button>
+          <div className="relative flex-1 md:flex-none md:w-[400px] min-w-0">
             <Search className="w-4 h-4 absolute left-4 top-1/2 transform -translate-y-1/2 text-gray-400" />
             <input type="text" placeholder="Buscar empresa o contacto..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-11 pr-4 py-2.5 bg-slate-50 hover:bg-slate-100 border-transparent rounded-xl text-sm font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1E83E4]/30 focus:border-[#1E83E4] transition-all" />
           </div>
-          <button onClick={() => openLeadModal()} className="bg-[#1E83E4] hover:bg-blue-600 text-white px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-lg shadow-blue-500/20 transition-all hover:-translate-y-0.5">
-            <Plus className="w-4 h-4" /> Nueva Oportunidad
+          <div className="flex items-center gap-3">
+          <button onClick={() => setIsImportOpen(true)} className="hidden md:inline-flex px-5 py-2.5 rounded-xl font-bold text-sm text-[#162C4B] border border-gray-200 hover:bg-slate-50 transition-all">
+            Importar lista
           </button>
+          <button onClick={() => openLeadModal()} aria-label="Nueva Oportunidad" className="bg-[#1E83E4] hover:bg-blue-600 text-white px-3 sm:px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-lg shadow-blue-500/20 transition-all hover:-translate-y-0.5">
+            <Plus className="w-4 h-4" /> <span className="hidden sm:inline">Nueva Oportunidad</span>
+          </button>
+          </div>
         </header>
 
-        <div className="flex-1 overflow-auto p-8 bg-[#F7FBFF]">
+        <div className="flex-1 overflow-auto p-4 md:p-8 bg-[#F7FBFF]">
           <div className="max-w-[1400px] mx-auto h-full">
             {currentView === 'dashboard' && renderDashboard()}
             {currentView === 'pipeline' && renderPipeline()}
@@ -1508,6 +1784,24 @@ const saveLead = async (e) => {
         </div>
       </main>
 
+      {isImportOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex justify-center items-center p-4">
+          <div className="bg-white w-full max-w-[720px] rounded-2xl shadow-2xl p-5 sm:p-8 max-h-full overflow-y-auto">
+            <h2 className="text-xl font-black text-[#162C4B] mb-1">Importar lista de leads</h2>
+            <p className="text-sm text-gray-500 mb-4">Una empresa por línea, separando columnas con punto y coma (o pegando desde Excel):<br/><span className="font-mono text-xs">Empresa; Contacto; Email; Teléfono; Enlace oferta; Notas</span></p>
+            <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Canal de origen</label>
+            <select value={importSource} onChange={(e) => setImportSource(e.target.value)} className="w-full mt-1 mb-4 p-2.5 border border-gray-300 rounded-xl text-sm">
+              {captureSources.map((s) => <option key={s.id} value={s.label}>{s.label}</option>)}
+            </select>
+            <textarea rows="8" value={importText} onChange={(e) => setImportText(e.target.value)} placeholder="Transportes Ejemplo S.L.; Ana López; ana@ejemplo.es; ; https://linkedin.com/jobs/...; Busca auxiliar administrativo" className="w-full p-3 border border-gray-300 rounded-xl text-sm font-mono" />
+            <p className="text-xs text-gray-400 mt-2">{parseImportText(importText).length} leads detectados</p>
+            <div className="flex justify-end gap-3 mt-6">
+              <button type="button" onClick={() => setIsImportOpen(false)} className="px-6 py-3 text-sm font-bold text-gray-500 hover:bg-gray-100 rounded-xl">Cancelar</button>
+              <button type="button" disabled={importing} onClick={importLeads} className="px-8 py-3 bg-[#162C4B] hover:bg-slate-800 text-white text-sm font-bold rounded-xl disabled:opacity-50">{importing ? 'Importando…' : 'Importar'}</button>
+            </div>
+          </div>
+        </div>
+      )}
       {renderModal()}
     </div>
   );
