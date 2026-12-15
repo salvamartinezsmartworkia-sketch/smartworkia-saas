@@ -208,7 +208,7 @@ const createEmptyLead = (captureSources, pipelineStages) => {
     nextActionType: 'Llamada',
     nextActionDate: '',
     nextActionPriority: 'Normal',
-    links: { website: '', linkedin: '', proposal: '' },
+    links: { website: '', linkedin: '', proposal: '', offer: '' },
     notes: '',
     createdAt: timestamp,
     lastContactDate: timestamp,
@@ -260,6 +260,7 @@ const fromDbLead = (row) => ({
     website: row.website || '',
     linkedin: row.linkedin || '',
     proposal: row.proposal || '',
+    offer: row.offer_url || '',
   },
   notes: row.notes || '',
   createdAt: row.created_at || new Date().toISOString(),
@@ -301,6 +302,7 @@ const toDbLead = (lead) => ({
   website: lead.links?.website || "",
   linkedin: lead.links?.linkedin || "",
   proposal: lead.links?.proposal || "",
+  offer_url: lead.links?.offer || "",
   notes: lead.notes,
   history: lead.history || [],
   created_at: lead.createdAt || new Date().toISOString(),
@@ -548,6 +550,50 @@ const saveLead = async (e) => {
   closeLeadModal();
 };
 
+  const deleteLead = async () => {
+    if (!selectedLead || !leads.find((l) => l.id === selectedLead.id)) return;
+    if (!window.confirm(`¿Borrar "${selectedLead.company || selectedLead.name}"? No se puede deshacer.`)) return;
+    const { error } = await supabase.from("crm_leads").delete().eq("id", selectedLead.id);
+    if (error) { alert(`No se pudo borrar el lead: ${error.message || ""}`); return; }
+    setLeads(leads.filter((l) => l.id !== selectedLead.id));
+    closeLeadModal();
+  };
+
+  // --- IMPORTACIÓN DE LISTAS ---
+  const [isImportOpen, setIsImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importSource, setImportSource] = useState('Oferta de empleo');
+  const [importing, setImporting] = useState(false);
+
+  const parseImportText = (text) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+    const cols = line.split(line.includes('\t') ? '\t' : ';').map((c) => c.trim());
+    return { company: cols[0] || '', name: cols[1] || '', email: cols[2] || '', phone: cols[3] || '', offer: cols[4] || '', notes: cols[5] || '' };
+  }).filter((r) => r.company && r.company.toLowerCase() !== 'empresa');
+
+  const importLeads = async () => {
+    const parsed = parseImportText(importText);
+    if (parsed.length === 0) { alert('No hay filas válidas. Formato: Empresa; Contacto; Email; Teléfono; Enlace oferta; Notas'); return; }
+    setImporting(true);
+    const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
+    const newLeads = parsed.map((r) => {
+      const lead = createEmptyLead(captureSources, pipelineStages);
+      return {
+        ...lead, company: r.company, name: r.name, email: r.email, phone: r.phone, notes: r.notes,
+        captureSource: importSource, campaign: importSource === 'Oferta de empleo' ? 'Ofertas de empleo administrativo' : '',
+        links: { ...lead.links, offer: r.offer },
+        nextAction: r.email ? 'Enviar correo de propuesta de diagnóstico' : 'Verificar oferta y conseguir contacto',
+        nextActionType: 'Email', nextActionDate: tomorrow,
+        history: [createHistoryEntry('creation', `Lead importado. Origen: ${importSource}`)],
+      };
+    });
+    const { error } = await supabase.from("crm_leads").insert(newLeads.map(toDbLead));
+    setImporting(false);
+    if (error) { alert(`Error importando: ${error.message || ""}`); return; }
+    setLeads([...newLeads, ...leads]);
+    setImportText(''); setIsImportOpen(false);
+    alert(`${newLeads.length} leads importados.`);
+  };
+
   const updateSelectedLead = (field, value) => {
     if (field.includes('.')) {
       const [obj, key] = field.split('.');
@@ -602,16 +648,37 @@ const saveLead = async (e) => {
     setDraggedItemIndex(null); setDragOverItemIndex(null); setDragType(null);
   };
 
-  const addSource = (e) => {
+  const addSource = async (e) => {
     e.preventDefault(); if (!newSourceInput.trim()) return;
-    setCaptureSources([...captureSources, { id: `src_${Date.now()}`, label: newSourceInput.trim() }]); setNewSourceInput('');
+    const item = { id: `src_${Date.now()}`, label: newSourceInput.trim() };
+    const { error } = await supabase.from("crm_capture_sources").insert([item]);
+    if (error) { alert(`No se pudo guardar el canal: ${error.message || ""}`); return; }
+    setCaptureSources([...captureSources, item]); setNewSourceInput('');
   };
-  const removeSource = (id) => setCaptureSources(captureSources.filter(s => s.id !== id));
-  const addStage = (e) => {
+  const removeSource = async (id) => {
+    const source = captureSources.find(s => s.id === id);
+    const inUse = leads.filter(l => l.captureSource === source?.label).length;
+    if (!window.confirm(inUse ? `"${source?.label}" lo usan ${inUse} leads (conservarán el texto). ¿Borrar el canal?` : `¿Borrar el canal "${source?.label}"?`)) return;
+    const { error } = await supabase.from("crm_capture_sources").delete().eq("id", id);
+    if (error) { alert(`No se pudo borrar el canal: ${error.message || ""}`); return; }
+    setCaptureSources(captureSources.filter(s => s.id !== id));
+  };
+  const addStage = async (e) => {
     e.preventDefault(); if (!newStageInput.trim()) return;
-    setPipelineStages([...pipelineStages, { id: `p_${Date.now()}`, title: newStageInput.trim() }]); setNewStageInput('');
+    const item = { id: `p_${Date.now()}`, title: newStageInput.trim() };
+    const { error } = await supabase.from("crm_pipeline_stages").insert([item]);
+    if (error) { alert(`No se pudo guardar la etapa: ${error.message || ""}`); return; }
+    setPipelineStages([...pipelineStages, item]); setNewStageInput('');
   };
-  const removeStage = (id) => setPipelineStages(pipelineStages.filter(s => s.id !== id));
+  const removeStage = async (id) => {
+    const stage = pipelineStages.find(s => s.id === id);
+    const inUse = leads.filter(l => l.status === stage?.title).length;
+    if (inUse) { alert(`No se puede borrar "${stage?.title}": tiene ${inUse} leads. Muévelos antes a otra etapa.`); return; }
+    if (!window.confirm(`¿Borrar la etapa "${stage?.title}"?`)) return;
+    const { error } = await supabase.from("crm_pipeline_stages").delete().eq("id", id);
+    if (error) { alert(`No se pudo borrar la etapa: ${error.message || ""}`); return; }
+    setPipelineStages(pipelineStages.filter(s => s.id !== id));
+  };
 
   const generateAISummary = () => {
     if (!selectedLead || !selectedLead.company) return "Rellena los datos de la empresa para generar un resumen.";
@@ -1273,6 +1340,10 @@ const saveLead = async (e) => {
                       <div className="flex items-center gap-2">
                          <LinkIcon className="w-4 h-4 text-purple-400"/><input type="url" placeholder="Link Propuesta PDF" value={selectedLead.links?.proposal} onChange={(e) => updateSelectedLead('links.proposal', e.target.value)} className="flex-1 p-2 border-b border-gray-200 text-sm focus:outline-none focus:border-[#1E83E4]"/>
                       </div>
+                      <div className="flex items-center gap-3">
+                         <LinkIcon className="w-4 h-4 text-emerald-500"/><input type="url" placeholder="Enlace a la oferta de empleo de origen" value={selectedLead.links?.offer || ''} onChange={(e) => updateSelectedLead('links.offer', e.target.value)} className="flex-1 p-2 border-b border-gray-200 text-sm focus:outline-none focus:border-[#1E83E4]"/>
+                         {selectedLead.links?.offer && <a href={selectedLead.links.offer} target="_blank" rel="noopener noreferrer" className="text-xs font-bold text-[#1E83E4] hover:underline">Abrir</a>}
+                      </div>
                     </div>
                   </div>
 
@@ -1435,6 +1506,11 @@ const saveLead = async (e) => {
 
           {/* Footer Modal */}
           <div className="p-6 border-t border-gray-200 bg-white flex justify-end gap-4 shrink-0 shadow-[0_-10px_20px_-10px_rgba(0,0,0,0.05)]">
+            {leads.some((l) => l.id === selectedLead.id) && (
+              <button type="button" onClick={deleteLead} className="mr-auto px-4 py-3 text-sm font-bold text-red-500 hover:bg-red-50 rounded-xl transition-colors flex items-center gap-2">
+                <Trash2 className="w-4 h-4" /> Borrar
+              </button>
+            )}
             <button type="button" onClick={closeLeadModal} className="px-6 py-3 text-sm font-bold text-gray-500 hover:bg-gray-100 rounded-xl transition-colors">
               Cancelar
             </button>
@@ -1493,9 +1569,14 @@ const saveLead = async (e) => {
             <input type="text" placeholder="Buscar empresa o contacto..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-11 pr-4 py-2.5 bg-slate-50 hover:bg-slate-100 border-transparent rounded-xl text-sm font-medium focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#1E83E4]/30 focus:border-[#1E83E4] transition-all" />
           </div>
+          <div className="flex items-center gap-3">
+          <button onClick={() => setIsImportOpen(true)} className="px-5 py-2.5 rounded-xl font-bold text-sm text-[#162C4B] border border-gray-200 hover:bg-slate-50 transition-all">
+            Importar lista
+          </button>
           <button onClick={() => openLeadModal()} className="bg-[#1E83E4] hover:bg-blue-600 text-white px-6 py-2.5 rounded-xl font-bold text-sm flex items-center gap-2 shadow-lg shadow-blue-500/20 transition-all hover:-translate-y-0.5">
             <Plus className="w-4 h-4" /> Nueva Oportunidad
           </button>
+          </div>
         </header>
 
         <div className="flex-1 overflow-auto p-8 bg-[#F7FBFF]">
@@ -1508,6 +1589,24 @@ const saveLead = async (e) => {
         </div>
       </main>
 
+      {isImportOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex justify-center items-center p-4">
+          <div className="bg-white w-full max-w-[720px] rounded-2xl shadow-2xl p-8">
+            <h2 className="text-xl font-black text-[#162C4B] mb-1">Importar lista de leads</h2>
+            <p className="text-sm text-gray-500 mb-4">Una empresa por línea, separando columnas con punto y coma (o pegando desde Excel):<br/><span className="font-mono text-xs">Empresa; Contacto; Email; Teléfono; Enlace oferta; Notas</span></p>
+            <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">Canal de origen</label>
+            <select value={importSource} onChange={(e) => setImportSource(e.target.value)} className="w-full mt-1 mb-4 p-2.5 border border-gray-300 rounded-xl text-sm">
+              {captureSources.map((s) => <option key={s.id} value={s.label}>{s.label}</option>)}
+            </select>
+            <textarea rows="8" value={importText} onChange={(e) => setImportText(e.target.value)} placeholder="Transportes Ejemplo S.L.; Ana López; ana@ejemplo.es; ; https://linkedin.com/jobs/...; Busca auxiliar administrativo" className="w-full p-3 border border-gray-300 rounded-xl text-sm font-mono" />
+            <p className="text-xs text-gray-400 mt-2">{parseImportText(importText).length} leads detectados</p>
+            <div className="flex justify-end gap-3 mt-6">
+              <button type="button" onClick={() => setIsImportOpen(false)} className="px-6 py-3 text-sm font-bold text-gray-500 hover:bg-gray-100 rounded-xl">Cancelar</button>
+              <button type="button" disabled={importing} onClick={importLeads} className="px-8 py-3 bg-[#162C4B] hover:bg-slate-800 text-white text-sm font-bold rounded-xl disabled:opacity-50">{importing ? 'Importando…' : 'Importar'}</button>
+            </div>
+          </div>
+        </div>
+      )}
       {renderModal()}
     </div>
   );
