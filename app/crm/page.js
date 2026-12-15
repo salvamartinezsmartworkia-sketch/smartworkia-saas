@@ -676,12 +676,20 @@ const saveLead = async (e) => {
     setEmailLoading(false);
   };
 
-  const openEmailIn = (target) => {
+  const openEmailIn = async (target) => {
     const to = recipientsOf(selectedLead).join(',');
     const { subject, body } = emailDraft;
+    if (target === 'outlook') {
+      // Outlook web se queda colgado con cuerpos largos en la URL: abrimos con
+      // destinatarios y asunto, y dejamos el cuerpo en el portapapeles.
+      let copied = false;
+      try { await navigator.clipboard.writeText(body); copied = true; } catch { copied = false; }
+      window.open(`https://outlook.office.com/mail/0/deeplink/compose?to=${encodeURIComponent(to)}&subject=${encodeURIComponent(subject)}`, '_blank', 'noopener');
+      setEmailNotice(copied ? 'Outlook abierto con destinatarios y asunto. El texto está copiado: haz clic en el cuerpo del correo y pega con Ctrl+V.' : 'Outlook abierto. Copia el texto con el botón Copiar y pégalo en el cuerpo.');
+      return;
+    }
     const q = (v) => encodeURIComponent(v);
     const urls = {
-      outlook: `https://outlook.office.com/mail/deeplink/compose?to=${q(to)}&subject=${q(subject)}&body=${q(body)}`,
       gmail: `https://mail.google.com/mail/?view=cm&fs=1&to=${q(to)}&su=${q(subject)}&body=${q(body)}`,
       mailto: `mailto:${to}?subject=${q(subject)}&body=${q(body)}`,
     };
