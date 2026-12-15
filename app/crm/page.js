@@ -33,6 +33,7 @@ const INITIAL_CAPTURE_SOURCES = [
 
 const INITIAL_PIPELINE_STAGES = [
   { id: 'p_1', title: 'Nuevo Lead' },
+  { id: 'p_1b', title: 'Contactado' },
   { id: 'p_2', title: 'Cita Reservada' },
   { id: 'p_3', title: 'Cita Realizada' },
   { id: 'p_4', title: 'Clasificado' },
@@ -705,18 +706,23 @@ const saveLead = async (e) => {
   const markEmailSent = async () => {
     if (!selectedLead || !leads.find((l) => l.id === selectedLead.id)) { setEmailNotice('Guarda primero el lead.'); return; }
     const followUp = isoDateInDays(7);
+    const firstStage = pipelineStages[0]?.title;
+    const contactedStage = pipelineStages.find((st) => /contactado/i.test(st.title))?.title;
+    const moveStage = contactedStage && selectedLead.status === firstStage;
+    const stageHistory = moveStage ? [createHistoryEntry('status_change', `Estado cambió: ${selectedLead.status} ➔ ${contactedStage}`)] : [];
     const updated = {
       ...selectedLead,
+      ...(moveStage ? { status: contactedStage, stageEnteredAt: new Date().toISOString() } : {}),
       lastContactDate: new Date().toISOString(),
       nextAction: `Seguimiento del correo: "${emailDraft.subject}"`,
       nextActionType: 'Email', nextActionDate: followUp,
-      history: [createHistoryEntry('email_sent', `Correo enviado: "${emailDraft.subject}"`), ...(selectedLead.history || [])],
+      history: [...stageHistory, createHistoryEntry('email_sent', `Correo enviado: "${emailDraft.subject}"`), ...(selectedLead.history || [])],
     };
     const error = await persistLead(updated, false);
     if (error) { setEmailNotice(`No se pudo registrar: ${error.message || ''}`); return; }
     setSelectedLead(updated);
     setLeads(leads.map((l) => (l.id === updated.id ? updated : l)));
-    setEmailNotice(`Registrado. Seguimiento programado para el ${new Date(followUp).toLocaleDateString('es-ES')}.`);
+    setEmailNotice(`Registrado${moveStage ? ` y movido a "${contactedStage}"` : ''}. Seguimiento programado para el ${new Date(followUp).toLocaleDateString('es-ES')}.`);
   };
 
   // --- CONTACTOS ADICIONALES ---

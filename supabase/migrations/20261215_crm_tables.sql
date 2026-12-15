@@ -38,3 +38,6 @@ create policy crm_stages_admin on public.crm_pipeline_stages for all to authenti
 -- Varios contactos por empresa y canal de contenido
 alter table public.crm_leads add column if not exists contacts jsonb not null default '[]'::jsonb;
 insert into public.crm_capture_sources (id, label) values ('src_7','Contenido LinkedIn') on conflict (id) do nothing;
+
+-- Etapa "Contactado" entre Nuevo Lead y Cita Reservada (el orden es por id)
+insert into public.crm_pipeline_stages (id, title) values ('p_1b','Contactado') on conflict (id) do nothing;
